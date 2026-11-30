@@ -344,12 +344,6 @@ async function deployerDepuisWallet(f) {
     ecrireLien(adresse);
     toast(`Copropriété déployée : ${court(adresse)} (${lienTx(tx.hash)}). Chargement…`, "succes", 12000);
 
-    // Fichier à commiter dans frontend/deployments/ pour que toute l'équipe tombe dessus sans lien.
-    S.dernierDeploiement = {
-      reseau: reseau.nom, chainId: S.chainId, assembleeGenerale: adresse,
-      coproToken: adresseJeton(adresse), syndic: S.compte,
-      blocDeploiement: recu?.blockNumber, txDeploiement: tx.hash, date: new Date().toISOString(),
-    };
     $("blocTelechargement").classList.remove("hidden");
     await chargerContrat(adresse, reseau);
   } catch (e) {
@@ -358,16 +352,6 @@ async function deployerDepuisWallet(f) {
   }
 }
 
-function telechargerDeploiement() {
-  const d = S.dernierDeploiement;
-  if (!d) return;
-  const blob = new Blob([JSON.stringify(d, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${d.reseau}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-}
 
 // ---------------------------------------------------------------------------
 // Lecture et rendu
@@ -599,15 +583,7 @@ $("formDeploiement").addEventListener("submit", async (ev) => {
   b.disabled = false;
 });
 
-$("formOuvrir").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const a = ev.target.adresse.value.trim();
-  if (!ethers.isAddress(a)) return toast("Adresse invalide.", "erreur");
-  if (!(await aDuCode(a, 3))) return toast("Aucun contrat à cette adresse sur ce réseau.", "erreur");
-  await chargerContrat(ethers.getAddress(a), RESEAUX[S.chainId]).catch((e) => toast(esc(messageErreur(e)), "erreur"));
-});
-
-$("btnTelecharger").addEventListener("click", telechargerDeploiement);
+$("btnTelecharger").addEventListener("click", () => $("btnCopierLien").click());
 
 $("btnCopierLien").addEventListener("click", async () => {
   try {

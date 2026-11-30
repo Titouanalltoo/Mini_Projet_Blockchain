@@ -95,7 +95,9 @@
       <p class="lead">Le compte connecté <span id="deploiementSyndic" class="mono">-</span> déploie le contrat
         et en devient le syndic. La transaction est signée dans Trust Wallet ; aucune clé privée ne quitte le portefeuille.</p>
     </div>
-    <div class="grid-2">
+    <p class="notice-copro"><strong>Vous êtes copropriétaire ?</strong> Ne déployez rien : ouvrez le lien d'accès
+      transmis par votre syndic.</p>
+    <div class="deploy-wrap">
       <form id="formDeploiement" class="panel form">
         <h3>Nouvelle copropriété</h3>
         <label>Immatriculation au registre<input name="immatriculation" value="AB1-234-567" required /></label>
@@ -107,12 +109,6 @@
         </div>
         <button class="btn btn-primary">Déployer le contrat</button>
         <p class="fine">Environ 4,2 millions de gas, soit quelques millièmes de SepoliaETH.</p>
-      </form>
-      <form id="formOuvrir" class="panel form">
-        <h3>Rejoindre une copropriété existante</h3>
-        <label>Adresse du contrat AssembleeGenerale<input name="adresse" placeholder="0x…" required /></label>
-        <button class="btn">Ouvrir</button>
-        <p class="fine">Les copropriétaires peuvent aussi ouvrir directement le lien transmis par le syndic.</p>
       </form>
     </div>
   </section>
@@ -141,11 +137,10 @@
 
     <section id="blocTelechargement" class="notice hidden">
       <div>
-        <strong>Contrat déployé.</strong>
-        Transmettez le lien d'accès aux copropriétaires. Pour que le site ouvre ce contrat par défaut, téléchargez le
-        fichier de déploiement, placez-le dans <code>frontend/deployments/</code> et commitez-le.
+        <strong>Copropriété créée.</strong>
+        Envoyez le lien d'accès aux copropriétaires et conservez-le : c'est lui qui ouvre cette copropriété.
       </div>
-      <button id="btnTelecharger" class="btn">Télécharger sepolia.json</button>
+      <button id="btnTelecharger" class="btn">Copier le lien d'accès</button>
     </section>
 
     <section class="figures">

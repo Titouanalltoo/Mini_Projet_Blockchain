@@ -255,3 +255,8 @@ input[readonly] { background: #faf9f6; }
 }
 
 .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); color: var(--ink-3); font-size: .8rem; }
+
+/* Page de déploiement : un seul formulaire */
+.deploy-wrap { max-width: 560px; }
+.notice-copro { max-width: 560px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid #c4cfdd; background: var(--accent-soft); border-radius: var(--radius); font-size: .9rem; color: var(--ink-2); }
+.notice-copro strong { color: var(--accent); }
