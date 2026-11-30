@@ -1,0 +1,14 @@
+node_modules/
+.env
+cache/
+artifacts/
+coverage/
+coverage.json
+typechain-types/
+gas-report.txt
+ignition/deployments/chain-31337/
+TPFINAL.pdf
+
+# déploiements locaux (adresses Hardhat jetables)
+deployments/localhost.json
+frontend/deployments/localhost.json

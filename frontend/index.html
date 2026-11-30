@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CoproVote - Assemblées générales de copropriété</title>
+  <meta name="description" content="Vote des résolutions d'assemblée générale de copropriété en tantièmes ERC-20, sur le testnet Sepolia." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231e3a5f'/%3E%3Cpath d='M9 23V14l7-5 7 5v9h-4.5v-5h-5v5z' fill='%23fff'/%3E%3C/svg%3E" />
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M9 23V14l7-5 7 5v9h-4.5v-5h-5v5z" fill="currentColor"/></svg>
+        </span>
+        <span class="brand-text">CoproVote</span>
+      </a>
+      <div class="wallet">
+        <span id="reseau" class="net-pill"><i></i>Non connecté</span>
+        <button id="btnConnexion" class="btn btn-primary">Connecter Trust Wallet</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="alerte" class="alerte hidden"></div>
+
+  <!-- Accueil (non connecté) -->
+  <section id="accueil" class="landing">
+    <div class="landing-grid">
+      <div class="landing-text">
+        <p class="eyebrow">Registre de vote · Testnet Sepolia</p>
+        <h1>Les assemblées générales de copropriété, votées et archivées sur la blockchain.</h1>
+        <p class="lead">Chaque tantième est représenté par un jeton ERC-20. Les copropriétaires votent en déposant
+          leurs jetons, le résultat de chaque résolution est enregistré de façon permanente, puis les jetons
+          leur sont restitués.</p>
+        <div class="landing-cta">
+          <button class="btn btn-primary btn-lg" onclick="document.getElementById('btnConnexion').click()">Connecter Trust Wallet</button>
+          <span class="fine">Trust Wallet → Paramètres → Paramètres du développeur → réseaux de test → Sepolia</span>
+        </div>
+      </div>
+
+      <figure class="specimen" aria-label="Exemple de résolution">
+        <div class="specimen-head">
+          <span class="num-res">Résolution n° 3</span>
+          <span class="badge ok">Approuvée</span>
+        </div>
+        <p class="specimen-title">Ravalement de la façade sur rue</p>
+        <p class="specimen-sub">Article 24 · majorité des voix exprimées</p>
+        <div class="barre"><div class="p" style="width:60%"></div><div class="c" style="width:25%"></div><div class="a" style="width:15%"></div></div>
+        <dl class="specimen-figs">
+          <div><dt><i class="sq p"></i>Pour</dt><dd>600</dd></div>
+          <div><dt><i class="sq c"></i>Contre</dt><dd>250</dd></div>
+          <div><dt><i class="sq a"></i>Abstention</dt><dd>150</dd></div>
+        </dl>
+        <figcaption>Résultat exprimé en tantièmes · 1 000 au total</figcaption>
+      </figure>
+    </div>
+
+    <ol class="principles">
+      <li>
+        <span class="principle-num">01</span>
+        <h3>Un jeton par tantième</h3>
+        <p>Jeton ERC-20 propre à la copropriété, émis selon les quotes-parts du règlement.</p>
+      </li>
+      <li>
+        <span class="principle-num">02</span>
+        <h3>Vote pondéré</h3>
+        <p>Pour, contre ou abstention, avec les règles de majorité des articles 24, 25 et 26.</p>
+      </li>
+      <li>
+        <span class="principle-num">03</span>
+        <h3>Liste blanche</h3>
+        <p>Seuls les copropriétaires inscrits par le syndic détiennent et reçoivent des jetons.</p>
+      </li>
+      <li>
+        <span class="principle-num">04</span>
+        <h3>Restitution</h3>
+        <p>À la clôture, le résultat est figé et chaque jeton retourne à son propriétaire.</p>
+      </li>
+    </ol>
+  </section>
+
+  <!-- Déploiement depuis le wallet -->
+  <section id="deploiement" class="container hidden">
+    <div class="page-head">
+      <p class="eyebrow">Mise en service</p>
+      <h1>Créer la copropriété sur <span id="deploiementReseau">-</span></h1>
+      <p class="lead">Le compte connecté <span id="deploiementSyndic" class="mono">-</span> déploie le contrat
+        et en devient le syndic. La transaction est signée dans Trust Wallet ; aucune clé privée ne quitte le portefeuille.</p>
+    </div>
+    <div class="grid-2">
+      <form id="formDeploiement" class="panel form">
+        <h3>Nouvelle copropriété</h3>
+        <label>Immatriculation au registre<input name="immatriculation" value="AB1-234-567" required /></label>
+        <label>Adresse du bien<input name="adresse" value="12 rue des Tilleuls, 75012 Paris" required /></label>
+        <label>Référence de l'AG<input name="referenceAG" value="AGO-2026-01" required /></label>
+        <div class="row-2">
+          <label>Nom du jeton<input name="nomJeton" value="Tantiemes Residence Les Tilleuls" required /></label>
+          <label>Symbole<input name="symbole" value="TLT" maxlength="11" required /></label>
+        </div>
+        <button class="btn btn-primary">Déployer le contrat</button>
+        <p class="fine">Environ 4,2 millions de gas, soit quelques millièmes de SepoliaETH.</p>
+      </form>
+      <form id="formOuvrir" class="panel form">
+        <h3>Rejoindre une copropriété existante</h3>
+        <label>Adresse du contrat AssembleeGenerale<input name="adresse" placeholder="0x…" required /></label>
+        <button class="btn">Ouvrir</button>
+        <p class="fine">Les copropriétaires peuvent aussi ouvrir directement le lien transmis par le syndic.</p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Application -->
+  <main id="app" class="container hidden">
+
+    <section class="page-head copro-head">
+      <div>
+        <p class="eyebrow">Assemblée générale <span id="infoRefAG">-</span></p>
+        <h1 id="infoAdresse">-</h1>
+        <dl class="inline-meta">
+          <div><dt>Immatriculation</dt><dd id="infoImmat">-</dd></div>
+          <div><dt>Syndic</dt><dd id="infoSyndic" class="mono">-</dd></div>
+        </dl>
+      </div>
+      <div class="share">
+        <label for="lienPartage">Lien d'accès pour les copropriétaires</label>
+        <div class="share-row">
+          <input id="lienPartage" readonly class="mono" />
+          <button id="btnCopierLien" class="btn">Copier</button>
+        </div>
+        <button id="btnNouvelleCopro" class="link-btn">Créer une autre copropriété</button>
+      </div>
+    </section>
+
+    <section id="blocTelechargement" class="notice hidden">
+      <div>
+        <strong>Contrat déployé.</strong>
+        Transmettez le lien d'accès aux copropriétaires. Pour que le site ouvre ce contrat par défaut, téléchargez le
+        fichier de déploiement, placez-le dans <code>frontend/deployments/</code> et commitez-le.
+      </div>
+      <button id="btnTelecharger" class="btn">Télécharger sepolia.json</button>
+    </section>
+
+    <section class="figures">
+      <div><span class="fig-label">Total des tantièmes</span><span class="fig-value" id="infoTotal">-</span></div>
+      <div><span class="fig-label">Copropriétaires</span><span class="fig-value" id="infoNb">-</span></div>
+      <div><span class="fig-label">Résolutions</span><span class="fig-value" id="statResolutions">-</span></div>
+      <div><span class="fig-label">Votes en cours</span><span class="fig-value" id="statOuvertes">-</span></div>
+    </section>
+
+    <div class="layout">
+      <div class="col-main">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Résolutions</h2>
+            <button id="btnRafraichir" class="btn btn-sm">Actualiser</button>
+          </div>
+          <div id="listeResolutions" class="resolutions"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>Registre des copropriétaires</h2><span class="fine">Liste blanche enregistrée dans le contrat</span></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Adresse</th><th>Lot</th><th class="num">Tantièmes</th><th class="num">Quote-part</th><th id="thActions" class="num"></th></tr></thead>
+              <tbody id="tableCopros"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <aside class="col-side">
+        <section class="panel">
+          <h2>Mon compte</h2>
+          <div id="moiRole" class="roles">-</div>
+          <div class="balance">
+            <span class="fig-label">Jetons disponibles</span>
+            <span id="moiSolde" class="balance-value">-</span>
+          </div>
+          <dl class="kv">
+            <dt>Adresse</dt><dd id="moiAdresse" class="mono">-</dd>
+            <dt>Lot</dt><dd id="moiLot">-</dd>
+            <dt>Tantièmes</dt><dd id="moiTantiemes">-</dd>
+            <dt>Solde gas</dt><dd id="moiEth">-</dd>
+          </dl>
+        </section>
+
+        <section class="panel">
+          <h2>Contrats</h2>
+          <dl class="kv">
+            <dt>Assemblée</dt><dd><a id="lienAG" target="_blank" rel="noopener" class="mono">-</a></dd>
+            <dt>Jeton</dt><dd><a id="lienToken" target="_blank" rel="noopener" class="mono">-</a></dd>
+          </dl>
+        </section>
+      </aside>
+    </div>
+
+    <section id="espaceSyndic" class="syndic hidden">
+      <div class="section-title">
+        <h2>Espace syndic</h2>
+        <span class="fine">Actions réservées au détenteur du rôle SYNDIC_ROLE</span>
+      </div>
+      <div class="grid-2">
+        <form id="formResolution" class="panel form">
+          <h3>Nouvelle résolution</h3>
+          <label>Intitulé<input name="titre" placeholder="Ravalement de la façade" required /></label>
+          <label>Projet de résolution<textarea name="description" rows="3" placeholder="L'assemblée générale décide…"></textarea></label>
+          <div class="row-2">
+            <label>Majorité
+              <select name="majorite">
+                <option value="0">Art. 24 - voix exprimées</option>
+                <option value="1">Art. 25 - majorité absolue</option>
+                <option value="2">Art. 26 - double majorité</option>
+              </select>
+            </label>
+            <label>Date limite (facultatif)<input type="datetime-local" name="dateLimite" /></label>
+          </div>
+          <button class="btn btn-primary">Ouvrir le vote</button>
+        </form>
+
+        <form id="formCopro" class="panel form">
+          <h3>Inscrire un copropriétaire</h3>
+          <label>Adresse du portefeuille<input name="adresse" placeholder="0x…" required /></label>
+          <div class="row-2">
+            <label>Tantièmes<input name="tantiemes" type="number" min="1" placeholder="250" required /></label>
+            <label>Lot<input name="lot" placeholder="Lot 5 - Apt D" /></label>
+          </div>
+          <button class="btn btn-primary">Inscrire et émettre les jetons</button>
+          <p class="fine">Le registre ne peut pas être modifié pendant qu'une résolution est ouverte.</p>
+        </form>
+
+        <form id="formInfos" class="panel form">
+          <h3>Informations de la copropriété</h3>
+          <label>Immatriculation<input name="immatriculation" required /></label>
+          <label>Adresse du bien<input name="adresse" required /></label>
+          <label>Référence de l'AG<input name="referenceAG" required /></label>
+          <button class="btn">Enregistrer</button>
+        </form>
+
+        <form id="formOwnership" class="panel form danger-zone">
+          <h3>Changement de syndic</h3>
+          <label>Adresse du nouveau syndic<input name="adresse" placeholder="0x…" required /></label>
+          <button class="btn btn-danger">Transférer la gestion</button>
+          <p class="fine">Transfère la propriété du contrat et les rôles SYNDIC_ROLE et DEFAULT_ADMIN_ROLE. Opération irréversible pour le compte actuel.</p>
+        </form>
+      </div>
+    </section>
+
+    <footer class="foot">
+      Contrats Solidity · OpenZeppelin 5 · Réseau de test Sepolia - les jetons n'ont aucune valeur.
+    </footer>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+{
+  "name": "ag-copropriete-blockchain",
+  "version": "1.0.0",
+  "description": "Smart contract d'Assemblée Générale de copropriété (ERC-20 tantièmes + whitelist) - Sepolia",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "seed:local": "hardhat run scripts/seed.js --network localhost",
+    "deploy:sepolia": "hardhat run scripts/deploy.js --network sepolia",
+    "seed:sepolia": "hardhat run scripts/seed.js --network sepolia",
+    "front": "npm run export:front && http-server frontend -p 8091 -c-1",
+    "export:front": "hardhat compile && hardhat run scripts/export-front.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Titouanalltoo/Mini_Projet_Blockchain.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Titouanalltoo/Mini_Projet_Blockchain/issues"
+  },
+  "homepage": "https://github.com/Titouanalltoo/Mini_Projet_Blockchain#readme",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "dotenv": "^18.0.10",
+    "hardhat": "^2.30.0",
+    "http-server": "^14.1.1"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.6.1"
+  },
+  "private": true
+}
