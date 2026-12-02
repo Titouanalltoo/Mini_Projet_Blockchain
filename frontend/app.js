@@ -130,14 +130,50 @@ let ecouteursPoses = false;
 function poserEcouteurs() {
   if (ecouteursPoses || !S.wallet) return;
   ecouteursPoses = true;
-  S.wallet.on?.("accountsChanged", () => initialiser().catch(console.error));
-  S.wallet.on?.("chainChanged", () => window.location.reload());
+  S.wallet.on?.("accountsChanged", (comptes) => {
+    if (S.deconnecte) return;
+    if (!comptes || comptes.length === 0) return deconnecter(false);
+    initialiser().catch(console.error);
+  });
+  S.wallet.on?.("chainChanged", () => { if (!S.deconnecte) window.location.reload(); });
+}
+
+// Mémorise qu'on s'est déconnecté : pas de reconnexion automatique au rechargement.
+const CLE_DECO = "copro-deconnecte";
+function marquerDeconnecte(oui) {
+  try { if (oui) localStorage.setItem(CLE_DECO, "1"); else localStorage.removeItem(CLE_DECO); } catch (_) { /* navigation privée */ }
+}
+function estMarqueDeconnecte() {
+  try { return localStorage.getItem(CLE_DECO) === "1"; } catch (_) { return false; }
 }
 
 // ---------------------------------------------------------------------------
-// Connexion
+// Connexion / déconnexion
 // ---------------------------------------------------------------------------
+async function deconnecter(revoquer = true) {
+  const wallet = S.wallet;
+  S.deconnecte = true;
+  marquerDeconnecte(true);
+  // Demande au wallet d'oublier l'autorisation (supporté par MetaMask, pas par tous les wallets).
+  if (revoquer && wallet) {
+    try { await wallet.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }); } catch (_) { /* non supporté */ }
+  }
+  Object.assign(S, { wallet: null, provider: null, signer: null, compte: null, chainId: null, ag: null, token: null, estSyndic: false, estCopro: false });
+  $("reseau").innerHTML = "<i></i>Non connecté";
+  $("reseau").className = "net-pill";
+  $("btnConnexion").textContent = "Connecter Trust Wallet";
+  $("btnConnexion").classList.add("btn-primary");
+  $("btnDeconnexion").classList.add("hidden");
+  ["app", "deploiement", "blocTelechargement"].forEach((id) => $(id).classList.add("hidden"));
+  alerte(null);
+  $("accueil").classList.remove("hidden");
+  toast("Déconnecté. Pour changer de compte, choisissez-le dans Trust Wallet puis reconnectez-vous.", "", 6000);
+}
+
 async function connecter() {
+  if (S.compte) return; // déjà connecté : le bouton affiche l'adresse
+  S.deconnecte = false;
+  marquerDeconnecte(false);
   const w = trouverWallet();
   if (!w) {
     alerte("Trust Wallet n'est pas détecté. <a href='https://trustwallet.com/fr/browser-extension' target='_blank' rel='noopener'>Installer l'extension Trust Wallet</a> puis rechargez la page.");
@@ -217,6 +253,7 @@ async function initialiser() {
   $("reseau").className = "net-pill ok";
   $("btnConnexion").innerHTML = `<span class="mono">${court(S.compte)}</span>`;
   $("btnConnexion").classList.remove("btn-primary");
+  $("btnDeconnexion").classList.remove("hidden");
   alerte(null);
   $("accueil").classList.add("hidden");
 
@@ -264,18 +301,22 @@ async function aDuCode(adresse, essais = 1) {
 const adresseJeton = (adresseAG) => ethers.getCreateAddress({ from: adresseAG, nonce: 1 });
 
 async function trouverAdresseContrat(reseau) {
+  // [adresse, nombre d'essais] : on n'attend le nœud (déploiement récent) que pour un lien ou un contrat mémorisé.
   const candidats = [];
   const param = new URLSearchParams(location.search).get("ag");
-  if (param) candidats.push(param);
-  try { const m = localStorage.getItem(cleStockage(S.chainId)); if (m) candidats.push(m); } catch (_) { /* ignore */ }
+  if (param) candidats.push([param, 6]);
+  try { const m = localStorage.getItem(cleStockage(S.chainId)); if (m) candidats.push([m, 3]); } catch (_) { /* ignore */ }
   try {
     const r = await fetch(`deployments/${reseau.nom}.json`, { cache: "no-store" });
-    if (r.ok) candidats.push((await r.json()).assembleeGenerale);
+    if (r.ok) candidats.push([(await r.json()).assembleeGenerale, 1]);
   } catch (_) { /* pas de fichier */ }
 
-  // Lien explicite ou contrat mémorisé : on laisse au nœud le temps de le voir (déploiement récent).
-  for (const [i, a] of candidats.entries()) {
-    if (ethers.isAddress(a) && (await aDuCode(a, i === 0 ? 6 : 1))) return ethers.getAddress(a);
+  for (const [a, essais] of candidats) {
+    if (!ethers.isAddress(a)) continue;
+    if (essais > 1) toast("Chargement de la copropriété…", "", 0);
+    const trouve = await aDuCode(a, essais);
+    $("toast").classList.add("hidden");
+    if (trouve) return ethers.getAddress(a);
   }
   return null;
 }
@@ -602,11 +643,13 @@ $("btnNouvelleCopro").addEventListener("click", () => {
 });
 
 $("btnConnexion").addEventListener("click", connecter);
+$("btnDeconnexion").addEventListener("click", () => deconnecter(true));
 $("btnRafraichir").addEventListener("click", () => rafraichir().catch((e) => toast(esc(messageErreur(e)), "erreur")));
 
 // Reconnexion automatique si le site est déjà autorisé dans le wallet
 // (petit délai : les extensions s'annoncent via EIP-6963 après le chargement).
 window.addEventListener("load", () => setTimeout(async () => {
+  if (estMarqueDeconnecte()) return; // l'utilisateur s'est déconnecté : il doit recliquer sur « Connecter »
   const w = trouverWallet();
   if (!w) return;
   try {
