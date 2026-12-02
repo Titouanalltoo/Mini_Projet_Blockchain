@@ -38,7 +38,13 @@ const MESSAGES_ERREURS = {
   AG__TitreVide: "Le titre est obligatoire.",
   CoproToken__DestinataireNonWhitelist: "Destinataire hors liste blanche.",
   CoproToken__TransfertDirectInterdit: "Les transferts directs de tantièmes sont interdits.",
-  ERC20InsufficientAllowance: "Autorisation (approve) insuffisante.",
+  ERC20InsufficientAllowance: "Autorisation (approve) insuffisante : le copropriétaire doit d'abord autoriser le contrat.",
+  AG__ClotureReserveeAuSyndic: "Seul le syndic peut clôturer avant la date limite.",
+  AG__NonInscrit: "Ce copropriétaire n'est plus inscrit.",
+  Mandat__MandataireInvalide: "Mandataire invalide : ni vous-même, ni le syndic.",
+  Mandat__LimiteAtteinte: "Ce mandataire représente déjà 3 copropriétaires (limite légale).",
+  Mandat__AucunMandat: "Vous n'avez donné aucun mandat.",
+  Mandat__NonMandataire: "Vous n'êtes pas le mandataire de ce copropriétaire.",
 };
 
 const S = {
@@ -402,7 +408,7 @@ async function rafraichir() {
   const [infos, total, owner, roleSyndic, roleCopro] = await Promise.all([
     S.ag.infos(), S.ag.totalTantiemes(), S.ag.owner(), S.ag.SYNDIC_ROLE(), S.ag.COPROPRIETAIRE_ROLE(),
   ]);
-  const [estSyndic, estCopro, tantiemes, lot, solde, eth, symbole, copros, nbRes] = await Promise.all([
+  const [estSyndic, estCopro, tantiemes, lot, solde, eth, symbole, copros, nbRes, mandataire, mandants, verrouilles, allowance] = await Promise.all([
     S.ag.hasRole(roleSyndic, S.compte),
     S.ag.hasRole(roleCopro, S.compte),
     S.ag.tantiemesDe(S.compte),
@@ -412,8 +418,17 @@ async function rafraichir() {
     S.token.symbol(),
     S.ag.listeCoproprietaires(),
     S.ag.nombreResolutions(),
+    S.ag.mandataireDe(S.compte),
+    S.ag.mandantsDe(S.compte),
+    S.ag.jetonsVerrouilles(),
+    S.token.allowance(S.compte, S.ag.target),
   ]);
-  Object.assign(S, { estSyndic, estCopro, owner, total, symbole, solde });
+  // Annuaire adresse -> lot / tantièmes, pour afficher des noms lisibles partout
+  S.lots = {};
+  copros[0].forEach((a, i) => { S.lots[a.toLowerCase()] = { lot: copros[2][i], t: copros[1][i] }; });
+  const soldesMandants = await Promise.all(mandants.map((m) => S.token.balanceOf(m)));
+  S.mandants = mandants.map((m, i) => ({ adresse: m, solde: soldesMandants[i] }));
+  Object.assign(S, { estSyndic, estCopro, owner, total, symbole, solde, mandataire, allowance, tantiemes });
 
   $("infoImmat").textContent = infos.immatriculation;
   $("infoAdresse").textContent = infos.adresse;
@@ -436,6 +451,9 @@ async function rafraichir() {
     : "-";
   $("moiEth").textContent = `${Number(ethers.formatEther(eth)).toFixed(4)} ETH`;
 
+  renderJetons(total, verrouilles, symbole);
+  renderMandats();
+
   $("espaceSyndic").classList.toggle("hidden", !estSyndic);
   if (estSyndic) {
     const f = $("formInfos");
@@ -449,6 +467,48 @@ async function rafraichir() {
 
   renderCopros(copros, total);
   await renderResolutions(Number(nbRes));
+}
+
+const nomDe = (a) => {
+  const l = S.lots?.[a.toLowerCase()];
+  return l ? `${esc(l.lot || "Lot")} <span class="mono fine" title="${a}">${court(a)}</span>` : `<span class="mono" title="${a}">${court(a)}</span>`;
+};
+
+/** Stock de jetons : émis, déposés sur le contrat (votes en cours), disponibles chez les copropriétaires. */
+function renderJetons(total, verrouilles, symbole) {
+  const t = Number(total), v = Number(verrouilles), d = t - v;
+  const pc = (x) => (t ? ((x * 100) / t).toFixed(0) : 0);
+  $("poolJetons").innerHTML = `
+    <div class="pool-barre"><div style="width:${pc(v)}%"></div></div>
+    <dl class="kv">
+      <dt>Émis</dt><dd><b>${t}</b> ${symbole} <span class="fine">(= total des tantièmes)</span></dd>
+      <dt>Déposés</dt><dd><b>${v}</b> ${symbole} <span class="fine">sur le contrat, ${pc(v)} %</span></dd>
+      <dt>Disponibles</dt><dd><b>${d}</b> ${symbole} <span class="fine">chez les copropriétaires</span></dd>
+    </dl>`;
+}
+
+/** Mandats : celui que j'ai donné, et ceux que je détiens. */
+function renderMandats() {
+  let html = "";
+  if (S.estCopro) {
+    if (S.mandataire !== ethers.ZeroAddress) {
+      html += `<p class="mandat-ligne">Vous avez donné mandat à <span class="mono" title="${S.mandataire}">${court(S.mandataire)}</span>.
+        Vous pouvez encore voter vous-même tant qu'il n'a pas voté.</p>
+        <button class="btn btn-sm" data-revoquer="1">Révoquer le mandat</button>`;
+    } else {
+      html += `<form id="formMandat" class="form mandat-form">
+        <label>Donner mandat à (copropriétaire ou toute autre personne)<input name="adresse" placeholder="0x…" required /></label>
+        <button class="btn btn-sm">Donner mandat</button>
+        <p class="fine">3 mandats au plus par mandataire, le syndic ne peut pas en recevoir. Vos jetons restent chez vous : votre mandataire vote, ils vont directement au contrat puis reviennent.</p>
+      </form>`;
+    }
+  }
+  if (S.mandants.length) {
+    html += `<p class="mandat-ligne"><b>Vous représentez ${S.mandants.length} copropriétaire${S.mandants.length > 1 ? "s" : ""}</b> :</p>
+      <ul class="mandants">${S.mandants.map((m) => `<li>${nomDe(m.adresse)} · ${m.solde} ${S.symbole}</li>`).join("")}</ul>`;
+  }
+  if (!html) html = `<p class="fine">Seuls les copropriétaires inscrits peuvent donner un mandat. Si l'un d'eux vous en donne un, vous pourrez voter en son nom ici.</p>`;
+  $("panelMandats").innerHTML = html;
 }
 
 function renderCopros([comptes, tantiemes, lots], total) {
@@ -482,19 +542,20 @@ async function renderResolutions(n) {
     return;
   }
   // conserve les procès-verbaux dépliés d'un rafraîchissement à l'autre
-  const ouverts = new Set([...conteneur.querySelectorAll("details.pv[open]")].map((d) => d.dataset.id));
+  const ouverts = new Set();
   const ids = [...Array(n).keys()].reverse();
   const donnees = await Promise.all(ids.map(async (id) => {
     const [r, monVote, votants] = await Promise.all([S.ag.resolution(id), S.ag.voteDe(id, S.compte), S.ag.votants(id)]);
     const termine = r.statut !== 0n ? await S.ag.restitutionTerminee(id) : false;
     const votes = await Promise.all(votants.map((v) => S.ag.voteDe(id, v)));
-    return { id, r, monVote, votants, votes, termine };
+    const votesMandants = await Promise.all(S.mandants.map((m) => S.ag.voteDe(id, m.adresse)));
+    return { id, r, monVote, votants, votes, termine, votesMandants };
   }));
   $("statOuvertes").textContent = donnees.filter((d) => d.r.statut === 0n).length;
   conteneur.innerHTML = donnees.map((d) => renderResolution(d, ouverts.has(String(d.id)))).join("");
 }
 
-function renderResolution({ id, r, monVote, votants, votes, termine }, pvOuvert) {
+function renderResolution({ id, r, monVote, votants, votes, termine, votesMandants }, pvOuvert) {
   const st = STATUTS[Number(r.statut)];
   const pour = Number(r.pour), contre = Number(r.contre), abst = Number(r.abstention);
   const total = Number(S.total) || 1;
@@ -506,7 +567,7 @@ function renderResolution({ id, r, monVote, votants, votes, termine }, pvOuvert)
   let actions = "";
   if (enCours && S.estCopro) {
     if (monVote.choix !== 0n) {
-      actions += `<span class="badge ok">Vous avez voté : ${CHOIX[Number(monVote.choix)]} (${monVote.poids} ${S.symbole})</span>`;
+      actions += `<span class="badge ok">${monVote.parMandat ? "Votre mandataire a voté" : "Vous avez voté"} : ${CHOIX[Number(monVote.choix)]} (${monVote.poids} ${S.symbole})</span>`;
     } else if (expiree) {
       actions += `<span class="badge warn">Date limite dépassée</span>`;
     } else if (S.solde === 0n) {
@@ -515,23 +576,42 @@ function renderResolution({ id, r, monVote, votants, votes, termine }, pvOuvert)
       actions += `<button class="btn btn-vote pour" data-voter="${id}" data-choix="1"><i class="dot"></i>Pour</button>
         <button class="btn btn-vote contre" data-voter="${id}" data-choix="2"><i class="dot"></i>Contre</button>
         <button class="btn btn-vote abst" data-voter="${id}" data-choix="3"><i class="dot"></i>Abstention</button>
-        <p class="fine">Votre vote pèse ${S.solde} ${S.symbole}. Deux signatures : autorisation du dépôt, puis vote.</p>`;
+        <p class="fine">Votre vote pèse ${S.solde} ${S.symbole}. ${S.allowance >= S.solde ? "Une seule signature." : "Première fois : une autorisation du contrat à signer, puis le vote. Ensuite, une seule signature."}</p>`;
     }
   } else if (!enCours && monVote.choix !== 0n) {
-    actions += `<span class="badge">Votre vote : ${CHOIX[Number(monVote.choix)]} · jetons ${monVote.restitue ? "restitués" : "en attente de restitution"}</span>`;
+    actions += `<span class="badge">Votre vote${monVote.parMandat ? " (par votre mandataire)" : ""} : ${CHOIX[Number(monVote.choix)]} · jetons ${monVote.restitue ? "restitués" : "en attente de restitution"}</span>`;
+  }
+  // Votes au nom des copropriétaires qui m'ont donné mandat
+  if (enCours && !expiree) {
+    S.mandants.forEach((m, i) => {
+      const v = votesMandants[i];
+      if (v.choix !== 0n) {
+        actions += `<span class="badge">${S.lots[m.adresse.toLowerCase()]?.lot || court(m.adresse)} : ${CHOIX[Number(v.choix)]}${v.parMandat ? " (par vous)" : " (vote direct)"}</span>`;
+      } else if (m.solde > 0n) {
+        actions += `<div class="vote-mandat"><span class="fine">Au nom de ${nomDe(m.adresse)} · ${m.solde} ${S.symbole}</span>
+          <button class="btn btn-sm" data-mandat="${m.adresse}" data-res="${id}" data-choix="1">Pour</button>
+          <button class="btn btn-sm" data-mandat="${m.adresse}" data-res="${id}" data-choix="2">Contre</button>
+          <button class="btn btn-sm" data-mandat="${m.adresse}" data-res="${id}" data-choix="3">Abstention</button></div>`;
+      }
+    });
   }
   if (enCours && S.estSyndic) actions += `<button class="btn btn-primary" data-cloturer="${id}">Clôturer & restituer les jetons</button>`;
+  else if (enCours && expiree) actions += `<button class="btn" data-cloturer="${id}">Clôturer (date limite dépassée)</button>`;
   if (!enCours && !termine) actions += `<button class="btn" data-restituer="${id}">Terminer la restitution</button>`;
 
+  const nbCopros = Object.keys(S.lots || {}).length;
+  const exprimes = pour + contre + abst;
+  const coul = { 1: "p", 2: "c", 3: "a" };
   const pv = votants.length
     ? `<div class="table-wrap"><table class="table"><thead><tr><th>Votant</th><th>Choix</th><th class="num">Tantièmes</th><th>Jetons</th></tr></thead><tbody>
-        ${votants.map((v, i) => `<tr><td><span class="mono" title="${v}">${court(v)}</span></td><td>${CHOIX[Number(votes[i].choix)]}</td><td class="num">${votes[i].poids}</td><td>${votes[i].restitue ? "restitués" : "déposés"}</td></tr>`).join("")}
+        ${votants.map((v, i) => `<tr><td>${nomDe(v)}${votes[i].parMandat ? ' <span class="badge">par mandat</span>' : ""}</td><td><i class="sq ${coul[Number(votes[i].choix)]}"></i> ${CHOIX[Number(votes[i].choix)]}</td><td class="num">${votes[i].poids}</td><td>${votes[i].restitue ? "restitués" : "déposés"}</td></tr>`).join("")}
       </tbody></table></div>`
-    : `<p class="vide">Aucun vote enregistré.</p>`;
+    : `<p class="vide">Aucun vote pour le moment.</p>`;
+  const participation = `<div class="participation"><b>${r.nbVotants}</b> votant${r.nbVotants > 1n ? "s" : ""} sur <b>${nbCopros}</b> copropriétaires · <b>${exprimes}</b> tantièmes déposés sur <b>${total}</b> (${pct(exprimes)} %)</div>`;
 
   return `<article class="resolution st-${st.css}">
     <div class="tete">
-      <div><span class="num-res">Résolution n° ${Number(id) + 1}</span><h3>${esc(r.titre)}</h3></div>
+      <div><span class="num-res">Résolution n° ${Number(id) + 1}${r.secondVote ? ` · second vote de la n° ${Number(r.origine) + 1}` : ""}</span><h3>${esc(r.titre)}</h3></div>
       <span class="badge ${st.css}">${st.label}</span>
     </div>
     ${r.description ? `<p>${esc(r.description)}</p>` : ""}
@@ -548,29 +628,49 @@ function renderResolution({ id, r, monVote, votants, votes, termine }, pvOuvert)
       <span><b class="a">Abstention</b><strong>${abst}</strong>${pct(abst)} %</span>
       <span><b>Non exprimés</b><strong>${total - pour - contre - abst}</strong>${pct(total - pour - contre - abst)} %</span>
     </div>
+    ${r.secondVote ? `<p class="second-vote">Second vote ouvert automatiquement : la résolution n° ${Number(r.origine) + 1} a été rejetée mais a obtenu au moins 1/3 des tantièmes (${Number(r.majorite) === 0 ? "art. 25-1" : "art. 26-1"}).</p>` : ""}
+    ${participation}
     <div class="actions">${actions}</div>
-    <details class="pv" data-id="${id}"${pvOuvert ? " open" : ""}><summary>Procès-verbal détaillé</summary>${pv}</details>
+    <div class="votants"><div class="lab-votants">Votants</div>${pv}</div>
   </article>`;
 }
 
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-async function voter(id, choix) {
-  const ag = await S.ag.getAddress();
-  const solde = await S.token.balanceOf(S.compte);
+/** Autorise une fois pour toutes le contrat d'AG à déposer mes jetons (il ne peut les envoyer qu'à lui-même). */
+async function autoriserContrat(libelle) {
+  const ag = S.ag.target;
   const allowance = await S.token.allowance(S.compte, ag);
-  if (allowance < solde) {
-    const ok = await envoyer("Étape 1/2 - Autorisation du dépôt des jetons (approve)", () => S.token.approve(ag, solde));
-    if (!ok) return;
-  }
-  await envoyer(`Étape 2/2 - Vote « ${CHOIX[choix]} » sur la résolution #${id}`, () => S.ag.voter(id, choix));
+  const tantiemes = await S.ag.tantiemesDe(S.compte);
+  if (allowance >= tantiemes) return true;
+  return envoyer(libelle, () => S.token.approve(ag, ethers.MaxUint256));
+}
+
+async function voter(id, choix) {
+  if (!(await autoriserContrat("Autorisation du contrat (une seule fois)"))) return;
+  await envoyer(`Vote « ${CHOIX[choix]} » sur la résolution n° ${id + 1}`, () => S.ag.voter(id, choix));
+}
+
+async function voterParMandat(id, mandant, choix) {
+  await envoyer(`Vote « ${CHOIX[choix]} » par mandat sur la résolution n° ${id + 1}`, () => S.ag.voterParMandat(id, mandant, choix));
+}
+
+async function donnerMandat(adresse) {
+  if (!ethers.isAddress(adresse)) return toast("Adresse invalide.", "erreur");
+  const ok = await envoyer("Don du mandat", () => S.ag.donnerMandat(ethers.getAddress(adresse)));
+  if (ok) await autoriserContrat("Autorisation du contrat, pour que votre mandataire puisse déposer vos jetons");
 }
 
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button");
   if (!b) return;
   if (b.dataset.voter) return voter(Number(b.dataset.voter), Number(b.dataset.choix));
+  if (b.dataset.mandat) return voterParMandat(Number(b.dataset.res), b.dataset.mandat, Number(b.dataset.choix));
+  if (b.dataset.revoquer) {
+    if (!confirm("Révoquer votre mandat ? Vous voterez de nouveau vous-même.")) return;
+    return envoyer("Révocation du mandat", () => S.ag.revoquerMandat());
+  }
   if (b.dataset.cloturer) {
     if (!confirm("Clôturer la résolution ? Le résultat sera définitif et les jetons restitués.")) return;
     return envoyer(`Clôture de la résolution #${b.dataset.cloturer}`, () => S.ag.cloturerResolution(b.dataset.cloturer));
@@ -580,6 +680,12 @@ document.addEventListener("click", async (ev) => {
     if (!confirm(`Radier ${b.dataset.retirer} ? Ses tantièmes seront détruits.`)) return;
     return envoyer("Radiation du copropriétaire", () => S.ag.retirerCoproprietaire(b.dataset.retirer));
   }
+});
+
+document.addEventListener("submit", (ev) => {
+  if (ev.target.id !== "formMandat") return;
+  ev.preventDefault();
+  donnerMandat(ev.target.adresse.value.trim());
 });
 
 $("formResolution").addEventListener("submit", async (ev) => {

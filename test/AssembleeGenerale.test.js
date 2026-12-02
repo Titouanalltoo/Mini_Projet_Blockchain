@@ -256,10 +256,19 @@ describe("AssembleeGenerale", function () {
       await expect(ag.restituerJetons(0, 10)).to.be.revertedWithCustomError(ag, "AG__RestitutionTerminee");
     });
 
-    it("seul le syndic clôture", async function () {
-      const { ag, alice } = await loadFixture(withCoprosFixture);
+    it("seul le syndic clôture avant la date limite ; n'importe qui après", async function () {
+      const { ag, token, alice, intrus } = await loadFixture(withCoprosFixture);
       await ag.creerResolution("R1", "", Majorite.Article24, 0);
-      await expect(ag.connect(alice).cloturerResolution(0)).to.be.revertedWithCustomError(ag, "AccessControlUnauthorizedAccount");
+      await expect(ag.connect(alice).cloturerResolution(0)).to.be.revertedWithCustomError(ag, "AG__ClotureReserveeAuSyndic");
+
+      const fin = (await time.latest()) + 3600;
+      await ag.creerResolution("R2", "", Majorite.Article24, fin);
+      await voter(ag, token, alice, 1, Choix.Pour);
+      await expect(ag.connect(intrus).cloturerResolution(1)).to.be.revertedWithCustomError(ag, "AG__ClotureReserveeAuSyndic");
+      await time.increaseTo(fin + 1);
+      await ag.connect(intrus).cloturerResolution(1); // personne ne reste bloqué si le syndic est absent
+      expect((await ag.resolution(1)).statut).to.equal(Statut.Approuvee);
+      expect(await token.balanceOf(alice.address)).to.equal(400);
     });
 
     it("Article 24 : Contre >= Pour => Rejetée ; aucun suffrage exprimé => Clôturée", async function () {
@@ -277,12 +286,13 @@ describe("AssembleeGenerale", function () {
     });
 
     it("Article 25 : majorité absolue de tous les tantièmes", async function () {
-      const { ag, token, alice, bob } = await loadFixture(withCoprosFixture);
-      // 400 Pour sur 1000 : majorité des exprimés mais pas absolue
+      const { ag, token, alice, bob, carol } = await loadFixture(withCoprosFixture);
+      // 250 Pour sur 1000 : majorité des exprimés mais pas absolue (et < 1/3 : pas de passerelle)
       await ag.creerResolution("R1", "", Majorite.Article25, 0);
-      await voter(ag, token, alice, 0, Choix.Pour);
+      await voter(ag, token, carol, 0, Choix.Pour);
       await ag.cloturerResolution(0);
       expect((await ag.resolution(0)).statut).to.equal(Statut.Rejetee);
+      expect(await ag.nombreResolutions()).to.equal(1);
       // 750 Pour sur 1000
       await ag.creerResolution("R2", "", Majorite.Article25, 0);
       await voter(ag, token, alice, 1, Choix.Pour);
@@ -305,6 +315,47 @@ describe("AssembleeGenerale", function () {
       await voter(ag, token, carol, 1, Choix.Pour);
       await ag.cloturerResolution(1);
       expect((await ag.resolution(1)).statut).to.equal(Statut.Rejetee);
+    });
+
+    it("passerelle art. 25-1 : art. 25 rejeté avec au moins 1/3 => second vote art. 24 ouvert automatiquement", async function () {
+      const { ag, token, alice, bob } = await loadFixture(withCoprosFixture);
+      const fin = (await time.latest()) + 3600;
+      await ag.creerResolution("Changement de syndic", "Désignation", Majorite.Article25, fin);
+      await voter(ag, token, alice, 0, Choix.Pour); // 400/1000 : pas la majorité absolue, mais >= 1/3
+      await expect(ag.cloturerResolution(0)).to.emit(ag, "SecondVoteOuvert").withArgs(0, 1, Majorite.Article24);
+
+      expect((await ag.resolution(0)).statut).to.equal(Statut.Rejetee);
+      const r = await ag.resolution(1);
+      expect(r.statut).to.equal(Statut.EnCours);
+      expect(r.majorite).to.equal(Majorite.Article24);
+      expect(r.secondVote).to.be.true;
+      expect(r.origine).to.equal(0);
+      expect(r.titre).to.equal("Changement de syndic");
+      expect(r.dateLimite).to.be.greaterThan(0n);
+
+      // les jetons ont été rendus : on peut revoter tout de suite
+      await voter(ag, token, alice, 1, Choix.Pour);
+      await voter(ag, token, bob, 1, Choix.Contre);
+      await ag.cloturerResolution(1);
+      expect((await ag.resolution(1)).statut).to.equal(Statut.Approuvee); // 400 > 350
+      expect(await ag.nombreResolutions()).to.equal(2); // un second vote ne relance pas de passerelle
+    });
+
+    it("pas de passerelle si le Pour n'atteint pas 1/3", async function () {
+      const { ag, token, carol } = await loadFixture(withCoprosFixture);
+      await ag.creerResolution("R", "", Majorite.Article25, 0);
+      await voter(ag, token, carol, 0, Choix.Pour); // 250 < 333
+      await expect(ag.cloturerResolution(0)).to.not.emit(ag, "SecondVoteOuvert");
+      expect(await ag.nombreResolutions()).to.equal(1);
+    });
+
+    it("passerelle art. 26-1 : art. 26 rejeté, moitié des votants et 1/3 => second vote art. 25", async function () {
+      const { ag, token, alice, carol } = await loadFixture(withCoprosFixture);
+      await ag.creerResolution("Modification du règlement", "", Majorite.Article26, 0);
+      await voter(ag, token, alice, 0, Choix.Pour);   // 1 Pour sur 2 votants, 400 >= 1/3
+      await voter(ag, token, carol, 0, Choix.Contre);
+      await expect(ag.cloturerResolution(0)).to.emit(ag, "SecondVoteOuvert").withArgs(0, 1, Majorite.Article25);
+      expect((await ag.resolution(1)).majorite).to.equal(Majorite.Article25);
     });
 
     it("restitution par lots quand il y a plus de LOT_RESTITUTION votants", async function () {
@@ -336,6 +387,78 @@ describe("AssembleeGenerale", function () {
       expect(await ag.restitutionTerminee(0)).to.be.true;
       expect(await token.balanceOf(await ag.getAddress())).to.equal(0);
       expect(await token.balanceOf(wallets[n - 1].address)).to.equal(10);
+    });
+  });
+
+  describe("Délégation de mandat", function () {
+    const MAX = ethers.MaxUint256;
+
+    it("mandat à une personne extérieure : elle vote, les jetons ne passent jamais par elle", async function () {
+      const { ag, token, alice, intrus } = await loadFixture(withCoprosFixture);
+      await expect(ag.connect(alice).donnerMandat(intrus.address)).to.emit(ag, "MandatDonne").withArgs(alice.address, intrus.address);
+      await token.connect(alice).approve(await ag.getAddress(), MAX); // autorise le contrat une fois pour toutes
+      expect(await ag.mandataireDe(alice.address)).to.equal(intrus.address);
+      expect(await ag.mandantsDe(intrus.address)).to.deep.equal([alice.address]);
+
+      await ag.creerResolution("R1", "", Majorite.Article24, 0);
+      await expect(ag.connect(intrus).voterParMandat(0, alice.address, Choix.Pour))
+        .to.emit(ag, "VoteParMandat").withArgs(0, alice.address, intrus.address);
+      const d = await ag.voteDe(0, alice.address);
+      expect(d.poids).to.equal(400);
+      expect(d.parMandat).to.be.true;
+      expect(await token.balanceOf(intrus.address)).to.equal(0);
+
+      await ag.cloturerResolution(0);
+      expect(await token.balanceOf(alice.address)).to.equal(400); // restitué au mandant
+      expect(await token.balanceOf(intrus.address)).to.equal(0);
+    });
+
+    it("mandat à un autre copropriétaire : il vote pour lui et pour son mandant", async function () {
+      const { ag, token, alice, bob } = await loadFixture(withCoprosFixture);
+      await ag.connect(alice).donnerMandat(bob.address);
+      await token.connect(alice).approve(await ag.getAddress(), MAX);
+      await ag.creerResolution("R1", "", Majorite.Article24, 0);
+      await voter(ag, token, bob, 0, Choix.Contre);
+      await ag.connect(bob).voterParMandat(0, alice.address, Choix.Pour);
+      const r = await ag.resolution(0);
+      expect(r.pour).to.equal(400);
+      expect(r.contre).to.equal(350);
+      expect(r.nbVotants).to.equal(2);
+    });
+
+    it("règles : 3 mandats maximum, pas le syndic, pas soi-même", async function () {
+      const { ag, syndic, alice, bob, carol, dave, intrus } = await loadFixture(withCoprosFixture);
+      await ag.ajouterCoproprietaire(dave.address, 100, "Lot 4");
+      await expect(ag.connect(alice).donnerMandat(syndic.address)).to.be.revertedWithCustomError(ag, "Mandat__MandataireInvalide");
+      await expect(ag.connect(alice).donnerMandat(alice.address)).to.be.revertedWithCustomError(ag, "Mandat__MandataireInvalide");
+      await expect(ag.connect(intrus).donnerMandat(alice.address)).to.be.revertedWithCustomError(ag, "AccessControlUnauthorizedAccount");
+      for (const c of [alice, bob, carol]) await ag.connect(c).donnerMandat(intrus.address);
+      expect(await ag.nombreMandats(intrus.address)).to.equal(3);
+      await expect(ag.connect(dave).donnerMandat(intrus.address)).to.be.revertedWithCustomError(ag, "Mandat__LimiteAtteinte");
+    });
+
+    it("révocation, vote direct du mandant et non-mandataire refusés", async function () {
+      const { ag, token, alice, bob, intrus } = await loadFixture(withCoprosFixture);
+      await ag.connect(alice).donnerMandat(intrus.address);
+      await token.connect(alice).approve(await ag.getAddress(), MAX);
+      await ag.creerResolution("R1", "", Majorite.Article24, 0);
+
+      await expect(ag.connect(bob).voterParMandat(0, alice.address, Choix.Pour)).to.be.revertedWithCustomError(ag, "Mandat__NonMandataire");
+      await ag.connect(alice).voter(0, Choix.Contre); // le mandant peut voter lui-même
+      await expect(ag.connect(intrus).voterParMandat(0, alice.address, Choix.Pour)).to.be.revertedWithCustomError(ag, "AG__DejaVote");
+
+      await ag.connect(alice).revoquerMandat();
+      expect(await ag.mandataireDe(alice.address)).to.equal(ethers.ZeroAddress);
+      expect(await ag.nombreMandats(intrus.address)).to.equal(0);
+      await expect(ag.connect(alice).revoquerMandat()).to.be.revertedWithCustomError(ag, "Mandat__AucunMandat");
+    });
+
+    it("un copropriétaire radié perd son mandat", async function () {
+      const { ag, alice, intrus } = await loadFixture(withCoprosFixture);
+      await ag.connect(alice).donnerMandat(intrus.address);
+      await ag.retirerCoproprietaire(alice.address);
+      expect(await ag.mandataireDe(alice.address)).to.equal(ethers.ZeroAddress);
+      expect(await ag.nombreMandats(intrus.address)).to.equal(0);
     });
   });
 });

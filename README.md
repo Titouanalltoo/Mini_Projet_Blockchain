@@ -26,16 +26,19 @@ contracts/
 ├── interfaces/ICoproWhitelist.sol   interface lue par le jeton (estWhitelist)
 ├── CoproToken.sol                   gestionnaire du jeton ERC-20 (tantièmes, 0 décimale)
 ├── CoproWhitelist.sol               registre : whitelist <-> tantièmes, rôles, Ownable
-└── AssembleeGenerale.sol            moteur de vote / restitution (contrat principal)
+├── GestionMandats.sol               procurations : mandats de vote (art. 22, simplifié)
+└── AssembleeGenerale.sol            moteur de vote / restitution / second vote (contrat principal)
 ```
 
 ```
-                 hérite                         déploie (new) dans son constructeur
-CoproWhitelist ◄───────── AssembleeGenerale ─────────────────────────► CoproToken (ERC-20)
- (Ownable,                 (ReentrancyGuard)                              │
-  AccessControl)                 ▲                                         │ _update() interroge
-                                 └──────── estWhitelist(to) ───────────────┘
+CoproWhitelist ◄── hérite ── GestionMandats ◄── hérite ── AssembleeGenerale ── new ──► CoproToken (ERC-20)
+ (Ownable, AccessControl)                                  (ReentrancyGuard)               │
+                                                                  ▲                        │ _update() interroge
+                                                                  └──── estWhitelist(to) ──┘
 ```
+
+Solution **100 % web3** : aucun serveur ni base de données ; le site statique ne fait que lire le contrat et
+faire signer les transactions par le portefeuille.
 
 * **Un seul déploiement** : `AssembleeGenerale` crée son propre `CoproToken` ; le jeton ne fait confiance
   qu'à ce contrat (`assemblee` immuable) pour `mint`, `burn` et les transferts.
@@ -46,7 +49,8 @@ CoproWhitelist ◄───────── AssembleeGenerale ─────�
 | Rôle | Détenteur | Droits |
 |---|---|---|
 | `owner` + `DEFAULT_ADMIN_ROLE` + `SYNDIC_ROLE` | syndic en titre | whitelist, mint initial, création/clôture des résolutions, infos copro |
-| `COPROPRIETAIRE_ROLE` | chaque adresse whitelistée | voter en déposant ses jetons |
+| `COPROPRIETAIRE_ROLE` | chaque adresse whitelistée | voter en déposant ses jetons, donner / révoquer un mandat |
+| mandataire | un autre copropriétaire **ou n'importe quelle adresse** | `voterParMandat` au nom de 3 copropriétaires au plus |
 
 `transferOwnership(nouveauSyndic)` déplace automatiquement les trois rôles (passage de relais entre syndics).
 `renounceOwnership` est désactivé (une copropriété a toujours un syndic).
@@ -55,10 +59,16 @@ CoproWhitelist ◄───────── AssembleeGenerale ─────�
 
 1. **Inscription** - `ajouterCoproprietaire(adresse, tantiemes, lot)` (ou en lot) : whitelist + rôle + **mint exact** des tantièmes.
 2. **Résolution** - `creerResolution(titre, description, majorite, dateLimite)` → statut `EnCours`.
-3. **Vote** - le copropriétaire fait `token.approve(AG, solde)` puis `voter(id, choix)` : la totalité de ses
-   tantièmes est transférée (`transferFrom`) sur le contrat et comptée.
-4. **Clôture** - `cloturerResolution(id)` : calcul du résultat → `Approuvee` / `Rejetee` / `Cloturee`
-   (aucun suffrage exprimé), puis restitution automatique des jetons.
+3. **Mandat (optionnel)** - `donnerMandat(mandataire)` : un autre copropriétaire ou un tiers ; 3 mandats au plus
+   par mandataire ; le syndic est exclu ; `revoquerMandat()` pour reprendre son vote.
+4. **Vote** - le copropriétaire autorise une fois le contrat (`token.approve(AG, max)`) puis `voter(id, choix)`,
+   ou son mandataire appelle `voterParMandat(id, mandant, choix)` : la totalité des tantièmes est transférée
+   (`transferFrom`) du copropriétaire vers le contrat. Le mandataire ne détient jamais les jetons.
+5. **Clôture** - `cloturerResolution(id)` par le syndic, ou **par n'importe qui après la date limite** :
+   résultat `Approuvee` / `Rejetee` / `Cloturee` (aucun suffrage exprimé), puis restitution des jetons.
+6. **Second vote automatique** (passerelles légales) - une résolution art. 25 rejetée avec au moins 1/3 des
+   tantièmes ouvre aussitôt un second vote art. 24 (art. 25-1) ; une résolution art. 26 rejetée avec la moitié
+   des votants et au moins 1/3 des tantièmes ouvre un second vote art. 25 (art. 26-1).
 
 ### Règles de majorité (loi du 10 juillet 1965)
 
@@ -90,15 +100,37 @@ CoproWhitelist ◄───────── AssembleeGenerale ─────�
 * Radiation en O(1) (swap & pop), `custom errors` au lieu de chaînes, `unchecked` là où le dépassement est
   impossible, `immutable` pour l'adresse du jeton, optimizer + viaIR.
 
-Mesures (Hardhat local) :
+Mesures (Hardhat, copropriété de 20 lots, optimizer 200 runs + viaIR) :
 
 | Opération | Gas |
 |---|---|
-| Déploiement (AG + jeton) | ~4 200 000 |
-| Inscription de 4 copropriétaires (1 tx) | ~594 000 |
-| `approve` | ~46 000 |
-| `voter` (premier votant / suivants) | ~180 000 / ~111 000 |
-| `cloturerResolution` avec 4 votants | ~200 000 (≈ +25 000 par votant) |
+| Déploiement (AG + jeton) | 4 855 228 |
+| Inscription de 20 copropriétaires (1 + 19 groupés) | 2 622 162 |
+| `approve` (une fois par copropriétaire) | ~46 300 |
+| `donnerMandat` | ~95 300 |
+| `creerResolution` | ~163 000 |
+| `voter` (premier votant / suivants) | ~181 700 / ~116 800 |
+| `voterParMandat` | ~120 300 |
+| `cloturerResolution` avec 20 votants | ~814 700 (~902 800 s'il ouvre un second vote) |
+| Une résolution complète, 20 votants | ~3 275 000 |
+
+### Vérifier les coûts sur Remix
+
+Les mesures ci-dessus viennent de Hardhat ; Remix utilise la même machine virtuelle Ethereum, on peut donc les recouper :
+
+1. Ouvrir [remix.ethereum.org](https://remix.ethereum.org), créer les 5 fichiers de `contracts/` (mêmes noms, même dossier
+   `interfaces/`). Remix résout tout seul les imports `@openzeppelin/contracts/...`.
+2. Onglet **Solidity compiler** : version `0.8.28`, cocher **Enable optimization** (200 runs) et, dans
+   *Advanced configurations*, activer **viaIR** (sinon le gas diffère).
+3. Onglet **Deploy & run** : environnement **Remix VM**, déployer `AssembleeGenerale` avec
+   `(compte syndic, "AB1-234-567", "12 rue des Tilleuls", "AGO-2026-01", "Tantiemes", "TLT")`.
+4. Appeler `ajouterCoproprietaire`, `creerResolution`, puis depuis un compte copropriétaire `approve` sur le jeton
+   (adresse lue via `token()`) et `voter`. Le **gas** de chaque transaction s'affiche dans la console (champ
+   *transaction cost*). Remix VM utilise par défaut l'EVM la plus récente : de légers écarts (quelques %) avec
+   Hardhat (EVM *paris*) sont normaux.
+
+Conversion en euros (présentation) : coût = gas × prix du gas × prix de l'ETH, avec 1 ETH ≈ 1 550 € et 0,1 gwei
+(réseau calme) / 2 gwei (réseau chargé), relevés le 2 décembre 2026.
 
 ---
 
@@ -107,7 +139,7 @@ Mesures (Hardhat local) :
 ```bash
 npm install
 npm run compile
-npm test          # 24 tests
+npm test          # 32 tests
 ```
 
 > **Windows** : si les tests échouent avec `Invalid Chai property: revertedWithCustomError`, lancez-les depuis
@@ -156,11 +188,13 @@ Les copropriétaires ont besoin d'un peu de SepoliaETH pour payer le gas de leur
 
 ## Utilisation du front
 
-* **Copropriétaire** : voit ses tantièmes, vote Pour / Contre / Abstention (2 transactions : `approve` puis `voter`),
-  suit la restitution de ses jetons et consulte le procès-verbal détaillé de chaque résolution.
+* **Copropriétaire** : voit ses tantièmes, vote Pour / Contre / Abstention (autorisation unique la première fois,
+  puis une signature par vote), donne ou révoque un mandat, suit la restitution de ses jetons.
+* **Mandataire** (copropriétaire ou non) : voit qui il représente et vote en leur nom.
 * **Syndic** : crée les résolutions (art. 24/25/26, date limite optionnelle), inscrit/radie les copropriétaires,
   clôture les votes, met à jour la référence d'AG, transfère la propriété au nouveau syndic.
-* **Visiteur / notaire** : lecture seule de toutes les résolutions et de leurs résultats.
+* **Tout le monde** (notaire compris) : liste des votants de chaque résolution (avec « par mandat »), participation,
+  stock de jetons (émis / déposés / disponibles), et clôture possible après la date limite.
 
 ## Limites connues
 
@@ -168,7 +202,7 @@ Les copropriétaires ont besoin d'un peu de SepoliaETH pour payer le gas de leur
   clôture de la précédente (choix imposé par le sujet : « réutilisés pour la résolution suivante »).
   Le syndic ouvre donc les résolutions une par une pendant l'AG.
 * Les votes sont publics (adresses et choix visibles on-chain) - conforme au PV d'AG qui nomme opposants et abstentionnistes.
-* Pas de vote par procuration (piste d'amélioration : délégation de jetons à un mandataire whitelisté).
+* Règles de mandat simplifiées : la limite de 3 mandats ne prévoit pas l'exception légale « moins de 10 % des voix ».
 
 ## Trust Wallet (wallet de l'équipe)
 

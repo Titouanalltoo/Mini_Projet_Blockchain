@@ -170,7 +170,11 @@ abstract contract CoproWhitelist is Ownable, AccessControl, ICoproWhitelist {
         _listeCoproprietaires.pop();
         delete _coproprietaires[compte];
         _revokeRole(COPROPRIETAIRE_ROLE, compte);
+        _apresRadiation(compte);
     }
+
+    /// @dev Point d'extension appelé après la radiation d'un copropriétaire (ex : annuler son mandat).
+    function _apresRadiation(address compte) internal virtual {}
 
     // ---------------------------------------------------------------------
     // Lecture

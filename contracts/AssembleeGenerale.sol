@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {CoproWhitelist} from "./CoproWhitelist.sol";
+import {GestionMandats} from "./GestionMandats.sol";
 import {CoproToken} from "./CoproToken.sol";
 
 /// @title AssembleeGenerale - Moteur de vote et de restitution des jetons
@@ -11,11 +12,14 @@ import {CoproToken} from "./CoproToken.sol";
 ///
 ///  Cycle de vie d'une résolution :
 ///    1. Le syndic crée la résolution (statut EnCours).
-///    2. Chaque copropriétaire `approve` le contrat puis appelle `voter` : la TOTALITÉ de ses
-///       tantièmes est déposée (transferFrom) sur le contrat et comptabilisée Pour/Contre/Abstention.
-///    3. Le syndic clôture : le résultat est figé (Approuvee / Rejetee / Cloturee) selon la règle
-///       de majorité choisie, puis les jetons sont renvoyés à leurs propriétaires.
-contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
+///    2. Chaque copropriétaire `approve` le contrat puis appelle `voter` (ou son mandataire appelle
+///       `voterParMandat`) : la TOTALITÉ de ses tantièmes est déposée (transferFrom) sur le contrat.
+///    3. Le syndic clôture (ou n'importe qui après la date limite) : le résultat est figé
+///       (Approuvee / Rejetee / Cloturee), puis les jetons sont renvoyés à leurs propriétaires.
+///    4. Passerelles légales automatiques : une résolution art. 25 rejetée avec au moins 1/3 des
+///       tantièmes est revotée aussitôt à l'art. 24 (art. 25-1) ; une résolution art. 26 rejetée avec
+///       la moitié des votants et au moins 1/3 des tantièmes est revotée à l'art. 25 (art. 26-1).
+contract AssembleeGenerale is GestionMandats, ReentrancyGuard {
     // ---------------------------------------------------------------------
     // Types
     // ---------------------------------------------------------------------
@@ -52,6 +56,8 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
         Majorite majorite;
         Statut statut;
         bool existe;
+        bool secondVote; // créée automatiquement par une passerelle (art. 25-1 / 26-1)
+        uint32 origine;  // id de la résolution d'origine si secondVote
         // textes
         string titre;
         string description;
@@ -62,6 +68,7 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
         uint128 poids;
         Choix choix;
         bool restitue;
+        bool parMandat; // vote exprimé par le mandataire du copropriétaire
     }
 
     // ---------------------------------------------------------------------
@@ -91,6 +98,8 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
     event VoteEnregistre(uint256 indexed id, address indexed votant, Choix choix, uint256 poids);
     event ResolutionCloturee(uint256 indexed id, Statut statut, uint256 pour, uint256 contre, uint256 abstention);
     event JetonsRestitues(uint256 indexed id, address indexed votant, uint256 poids);
+    event VoteParMandat(uint256 indexed id, address indexed mandant, address indexed mandataire);
+    event SecondVoteOuvert(uint256 indexed idOrigine, uint256 indexed idSecondVote, Majorite majorite);
 
     error AG__ResolutionInconnue(uint256 id);
     error AG__ResolutionNonOuverte(uint256 id);
@@ -102,6 +111,8 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
     error AG__AucunJetonDisponible(address votant);
     error AG__RestitutionTerminee(uint256 id);
     error AG__TitreVide();
+    error AG__ClotureReserveeAuSyndic(uint256 id);
+    error AG__NonInscrit(address compte);
 
     // ---------------------------------------------------------------------
     // Constructeur
@@ -148,32 +159,38 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
     ) external onlyRole(SYNDIC_ROLE) returns (uint256 id) {
         if (bytes(titre).length == 0) revert AG__TitreVide();
         if (dateLimite != 0 && dateLimite <= block.timestamp) revert AG__DateLimiteInvalide();
-
-        id = _resolutions.length;
-        Resolution storage r = _resolutions.push();
-        r.dateCreation = uint64(block.timestamp);
-        r.dateLimite = dateLimite;
-        r.majorite = majorite;
-        r.statut = Statut.EnCours;
-        r.existe = true;
-        r.titre = titre;
-        r.description = description;
-        unchecked { ++resolutionsOuvertes; }
-
-        emit ResolutionCreee(id, titre, majorite, dateLimite);
+        id = _ouvrir(titre, description, majorite, dateLimite);
     }
 
     /// @notice Clôture la résolution, fige le résultat du PV et restitue les jetons
     ///         (jusqu'à LOT_RESTITUTION votants dans cette transaction).
-    function cloturerResolution(uint256 id) external onlyRole(SYNDIC_ROLE) nonReentrant {
+    /// @dev Le syndic peut clôturer à tout moment ; après la date limite, n'importe qui le peut
+    ///      (l'AG n'est jamais bloquée par l'absence du syndic).
+    function cloturerResolution(uint256 id) external nonReentrant {
         Resolution storage r = _resolution(id);
         if (r.statut != Statut.EnCours) revert AG__ResolutionNonOuverte(id);
+        if (!hasRole(SYNDIC_ROLE, msg.sender) && (r.dateLimite == 0 || block.timestamp <= r.dateLimite)) {
+            revert AG__ClotureReserveeAuSyndic(id);
+        }
 
         r.statut = _calculerResultat(r);
         unchecked { --resolutionsOuvertes; }
         emit ResolutionCloturee(id, r.statut, r.pour, r.contre, r.abstention);
 
         _restituer(id, r, LOT_RESTITUTION);
+
+        // Passerelles légales : second vote immédiat à une majorité plus souple.
+        if (r.statut == Statut.Rejetee) {
+            (bool passerelle, Majorite nouvelle) = _passerelle(r);
+            if (passerelle) {
+                uint64 limite = r.dateLimite == 0 ? 0 : uint64(block.timestamp) + (r.dateLimite - r.dateCreation);
+                uint256 nouvelId = _ouvrir(r.titre, r.description, nouvelle, limite);
+                Resolution storage n = _resolutions[nouvelId];
+                n.secondVote = true;
+                n.origine = uint32(id);
+                emit SecondVoteOuvert(id, nouvelId, nouvelle);
+            }
+        }
     }
 
     /// @notice Termine la restitution d'une résolution close (cas des très grandes copropriétés).
@@ -192,22 +209,37 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
     /// @notice Vote sur une résolution en déposant la totalité de ses tantièmes.
     /// @dev Pré-requis : `token.approve(address(this), tantiemes)` (ERC-20 standard).
     function voter(uint256 id, Choix choix) external onlyRole(COPROPRIETAIRE_ROLE) nonReentrant {
+        _voter(id, msg.sender, choix, false);
+    }
+
+    /// @notice Vote au nom d'un copropriétaire qui a donné mandat à l'appelant.
+    /// @dev Les jetons vont du portefeuille du mandant au contrat (le mandant a fait `approve`),
+    ///      puis lui sont restitués : le mandataire ne les détient jamais.
+    function voterParMandat(uint256 id, address mandant, Choix choix) external nonReentrant {
+        _verifierMandat(mandant);
+        if (!estWhitelist(mandant)) revert AG__NonInscrit(mandant);
+        _voter(id, mandant, choix, true);
+        emit VoteParMandat(id, mandant, msg.sender);
+    }
+
+    function _voter(uint256 id, address votant, Choix choix, bool parMandat) private {
         Resolution storage r = _resolution(id);
         if (r.statut != Statut.EnCours) revert AG__ResolutionNonOuverte(id);
         if (r.dateLimite != 0 && block.timestamp > r.dateLimite) revert AG__DateLimiteDepassee(id);
         if (choix == Choix.Aucun) revert AG__ChoixInvalide();
 
-        Depot storage d = _depots[id][msg.sender];
-        if (d.choix != Choix.Aucun) revert AG__DejaVote(id, msg.sender);
+        Depot storage d = _depots[id][votant];
+        if (d.choix != Choix.Aucun) revert AG__DejaVote(id, votant);
 
-        uint256 poids = token.balanceOf(msg.sender);
+        uint256 poids = token.balanceOf(votant);
         // 0 si ses jetons sont déjà engagés sur une autre résolution non clôturée.
-        if (poids == 0) revert AG__AucunJetonDisponible(msg.sender);
+        if (poids == 0) revert AG__AucunJetonDisponible(votant);
 
         // Effets (Checks-Effects-Interactions)
         d.poids = uint128(poids);
         d.choix = choix;
-        _votants[id].push(msg.sender);
+        d.parMandat = parMandat;
+        _votants[id].push(votant);
         unchecked {
             // Pas de dépassement possible : la somme est bornée par totalSupply (uint128 de tantièmes).
             ++r.nbVotants;
@@ -223,8 +255,8 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
         }
 
         // Interaction : dépôt temporaire des jetons sur le contrat.
-        token.transferFrom(msg.sender, address(this), poids);
-        emit VoteEnregistre(id, msg.sender, choix, poids);
+        token.transferFrom(votant, address(this), poids);
+        emit VoteEnregistre(id, votant, choix, poids);
     }
 
     // ---------------------------------------------------------------------
@@ -258,6 +290,36 @@ contract AssembleeGenerale is CoproWhitelist, ReentrancyGuard {
     // ---------------------------------------------------------------------
     // Interne
     // ---------------------------------------------------------------------
+
+    function _ouvrir(string memory titre, string memory description, Majorite majorite, uint64 dateLimite)
+        private
+        returns (uint256 id)
+    {
+        id = _resolutions.length;
+        Resolution storage r = _resolutions.push();
+        r.dateCreation = uint64(block.timestamp);
+        r.dateLimite = dateLimite;
+        r.majorite = majorite;
+        r.statut = Statut.EnCours;
+        r.existe = true;
+        r.titre = titre;
+        r.description = description;
+        unchecked { ++resolutionsOuvertes; }
+        emit ResolutionCreee(id, titre, majorite, dateLimite);
+    }
+
+    /// @dev Art. 25-1 : art. 25 rejeté mais Pour >= 1/3 de tous les tantièmes -> second vote art. 24.
+    ///      Art. 26-1 : art. 26 rejeté mais la moitié des votants pour et Pour >= 1/3 -> second vote art. 25.
+    ///      Un second vote ne déclenche jamais lui-même de nouvelle passerelle.
+    function _passerelle(Resolution storage r) private view returns (bool, Majorite) {
+        if (r.secondVote) return (false, r.majorite);
+        bool tiers = uint256(r.pour) * 3 >= totalTantiemes;
+        if (r.majorite == Majorite.Article25 && tiers) return (true, Majorite.Article24);
+        if (r.majorite == Majorite.Article26 && tiers && uint256(r.nbVotantsPour) * 2 >= r.nbVotants) {
+            return (true, Majorite.Article25);
+        }
+        return (false, r.majorite);
+    }
 
     function _resolution(uint256 id) internal view returns (Resolution storage r) {
         if (id >= _resolutions.length) revert AG__ResolutionInconnue(id);

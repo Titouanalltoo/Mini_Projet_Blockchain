@@ -264,3 +264,20 @@ input[readonly] { background: #faf9f6; }
 .deploy-wrap { max-width: none; }
 .notice-copro { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #c4cfdd; background: var(--accent-soft); border-radius: var(--radius); font-size: .9rem; color: var(--ink-2); }
 .notice-copro strong { color: var(--accent); }
+
+/* Mandats, stock de jetons, votants */
+.mandat-ligne { margin: 0 0 10px; font-size: .9rem; color: var(--ink-2); }
+.mandat-form { gap: 8px; }
+.mandants { margin: 0; padding-left: 18px; font-size: .875rem; }
+.mandants li { margin: 4px 0; }
+.vote-mandat { width: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; border: 1px dashed var(--rule-strong); border-radius: var(--radius); }
+.vote-mandat .fine { flex: 1 1 100%; }
+.pool-barre { height: 8px; border-radius: 2px; background: #ecebe6; overflow: hidden; margin-bottom: 14px; }
+.pool-barre div { height: 100%; background: var(--accent); }
+.participation { margin-top: 12px; font-size: .85rem; color: var(--ink-2); }
+.second-vote { margin: 10px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); font-size: .85rem; color: var(--ink-2); }
+.votants { margin-top: 14px; }
+.lab-votants { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 4px; }
+.table .sq { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.table .sq.p { background: var(--pour); } .table .sq.c { background: var(--contre); } .table .sq.a { background: var(--abst); }
+.mandat-ligne .mono { white-space: nowrap; }
