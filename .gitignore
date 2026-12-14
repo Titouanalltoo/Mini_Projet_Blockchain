@@ -8,7 +8,6 @@ typechain-types/
 gas-report.txt
 ignition/deployments/chain-31337/
 TPFINAL.pdf
-presentation/
 
 # déploiements locaux (adresses Hardhat jetables)
 deployments/localhost.json
